@@ -9,20 +9,27 @@ import {
 
 const GENRE_COLORS = ["#ff6b9d", "#00d4ff", "#ffd93d", "#c44cff", "#6bff8c"]
 
-const FALLBACK_MOODS: MoodRating[] = [
-  { mood: "Chill", rating: 7.8, emoji: "😌" },
-  { mood: "Focused", rating: 7.2, emoji: "🧠" },
-  { mood: "Energetic", rating: 6.4, emoji: "⚡" },
-  { mood: "Romantic", rating: 6.1, emoji: "💕" },
-  { mood: "Melancholic", rating: 5.5, emoji: "🌙" },
+const DEFAULT_GENRE_PROFILE: GenreRating[] = [
+  { genre: "Pop", rating: 7.2, color: GENRE_COLORS[0] },
+  { genre: "Indie", rating: 6.8, color: GENRE_COLORS[1] },
+  { genre: "Electronic", rating: 6.4, color: GENRE_COLORS[2] },
 ]
 
-const FALLBACK_OCCASIONS: OccasionRating[] = [
-  { occasion: "Late Night Drive", rating: 8.1 },
-  { occasion: "Deep Focus", rating: 7.4 },
-  { occasion: "Dinner Party", rating: 6.8 },
-  { occasion: "Morning Routine", rating: 6.1 },
-  { occasion: "Workout", rating: 5.9 },
+const MOOD_PRESETS = [
+  { label: "Chill Drift", emoji: "😌", keywords: ["chill", "ambient", "lofi", "indie", "acoustic", "soul"] },
+  { label: "High Voltage", emoji: "⚡", keywords: ["pop", "dance", "edm", "house", "electro", "club"] },
+  { label: "Sunset Cruise", emoji: "🌇", keywords: ["retro", "synth", "alt", "rock", "wave", "psychedelic"] },
+  { label: "Romantic Pulse", emoji: "💕", keywords: ["r&b", "latin", "romance", "soul", "smooth"] },
+  { label: "Midnight Focus", emoji: "🌙", keywords: ["focus", "instrumental", "classical", "jazz", "ambient"] },
+  { label: "Stormy Emotions", emoji: "🌧️", keywords: ["emo", "sad", "melancholy", "grunge", "dark"] },
+]
+
+const OCCASION_PRESETS = [
+  "Workout",
+  "Road Trip",
+  "Focus Session",
+  "Dinner Party",
+  "Late Night Drive",
 ]
 
 const DEFAULT_SPOTIFY_URL = "https://open.spotify.com"
@@ -237,26 +244,38 @@ async function fetchPlaylistDataViaApi(playlistId: string): Promise<PlaylistData
       spotifyUrl: item.track.external_urls?.spotify ?? "https://open.spotify.com",
     }))
 
-  const artists = [...artistDetails]
-    .sort((a, b) => (b.followers?.total ?? 0) - (a.followers?.total ?? 0))
-    .slice(0, 4)
-    .map((artist) => ({
-      id: artist.id,
-      name: artist.name,
-      image: artist.images?.[0]?.url ?? "/placeholder.svg",
-      bio: fallbackBio(artist),
-      followers: formatFollowers(artist.followers?.total ?? 0),
-      followerCount: artist.followers?.total ?? 0,
-      spotifyUrl: artist.external_urls?.spotify ?? "https://open.spotify.com",
-      genres: (artist.genres ?? []).map(titleCase),
-    }))
+  const artists = formatArtistHighlights(artistDetails, {
+    ownerName: playlist.owner?.display_name ?? "Unknown",
+    coverImage: playlist.images?.[0]?.url ?? "/placeholder.svg",
+    playlistUrl: playlist.external_urls?.spotify ?? DEFAULT_SPOTIFY_URL,
+  })
 
   const genreRatings = buildGenreRatings(artistDetails)
 
   const totalDurationMs = filteredTracks.reduce((sum, item) => sum + (item.track.duration_ms ?? 0), 0)
   const avgPopularity =
     filteredTracks.reduce((sum, item) => sum + (item.track.popularity ?? 0), 0) / Math.max(filteredTracks.length, 1)
-  const overallRating = Number((avgPopularity / 10).toFixed(1))
+  const avgDurationMs =
+    filteredTracks.reduce((sum, item) => sum + (item.track.duration_ms ?? 0), 0) / Math.max(filteredTracks.length, 1)
+
+  const moodRatings = deriveMoodRatings(genreRatings, avgPopularity, avgDurationMs)
+  const occasionRatings = deriveOccasionRatings({
+    avgPopularity,
+    avgDurationMs,
+    totalDurationMs,
+    genreCount: genreRatings.length,
+    trackCount: filteredTracks.length,
+  })
+  const computedOverall = calculateOverallRating({
+    avgPopularity,
+    moodRatings,
+    occasionRatings,
+    genreRatings,
+    trackCount: filteredTracks.length,
+    avgDurationMs,
+    totalDurationMs,
+    genreCount: genreRatings.length,
+  })
 
   const playlistData: PlaylistData = {
     name: playlist.name,
@@ -266,19 +285,8 @@ async function fetchPlaylistDataViaApi(playlistId: string): Promise<PlaylistData
     spotifyUrl: playlist.external_urls?.spotify ?? "https://open.spotify.com",
     totalTracks: playlist.tracks.total ?? filteredTracks.length,
     totalDuration: formatPlaylistDuration(totalDurationMs),
-    overallRating: Number.isFinite(overallRating) && overallRating > 0 ? overallRating : 7.2,
-    artists: artists.length ? artists : [
-      {
-        id: "na",
-        name: playlist.owner?.display_name ?? "Unknown",
-        image: playlist.images?.[0]?.url ?? "/placeholder.svg",
-        bio: "Fresh curation from a rising tastemaker.",
-        followers: "--",
-        followerCount: 0,
-        spotifyUrl: playlist.external_urls?.spotify ?? "https://open.spotify.com",
-        genres: [],
-      },
-    ],
+    overallRating: Number.isFinite(computedOverall) && computedOverall > 0 ? computedOverall : 7.2,
+    artists,
     topSongs: topSongs.length
       ? topSongs
       : filteredTracks.slice(0, 6).map((item, index) => ({
@@ -290,9 +298,9 @@ async function fetchPlaylistDataViaApi(playlistId: string): Promise<PlaylistData
           spotifyUrl: item.track.external_urls?.spotify ?? "https://open.spotify.com",
         })),
     genreRatings,
-    moodRatings: [...FALLBACK_MOODS],
-    occasionRatings: [...FALLBACK_OCCASIONS],
-    }
+    moodRatings,
+    occasionRatings,
+  }
 
   return playlistData
 }
@@ -499,6 +507,10 @@ async function fetchPlaylistDataFromEmbed(playlistId: string): Promise<PlaylistD
     .map((track) => extractIdFromUri(track.uri))
     .filter((id): id is string => Boolean(id))
   const thumbnails = await fetchTrackThumbnails(trackIds)
+  const allTrackIds = entity.trackList
+    .map((track) => extractIdFromUri(track.uri))
+    .filter((id): id is string => Boolean(id))
+  const { tracks: enrichedTracks, artists: enrichedArtists } = await enrichEmbedPlaylist(allTrackIds)
 
   const topSongs = topTracks.map((track, index) => {
     const trackId = extractIdFromUri(track.uri) ?? `${index}`
@@ -512,7 +524,40 @@ async function fetchPlaylistDataFromEmbed(playlistId: string): Promise<PlaylistD
     }
   })
 
-  const artists = buildEmbedArtists(entity.trackList, coverImage, owner, playlistUrl)
+  const avgPopularity =
+    enrichedTracks.length > 0
+      ? enrichedTracks.reduce((sum: number, track: SpotifyApi.TrackObjectFull) => sum + (track.popularity ?? 0), 0) /
+        enrichedTracks.length
+      : 72
+  const avgDurationMs =
+    enrichedTracks.length > 0
+      ? enrichedTracks.reduce((sum: number, track: SpotifyApi.TrackObjectFull) => sum + (track.duration_ms ?? 0), 0) /
+        enrichedTracks.length
+      : totalDurationMs / Math.max(entity.trackList.length, 1)
+
+  const genreRatings = enrichedArtists.length ? buildGenreRatings(enrichedArtists) : [...DEFAULT_GENRE_PROFILE]
+  const artists = enrichedArtists.length
+    ? formatArtistHighlights(enrichedArtists, { ownerName: owner, coverImage, playlistUrl })
+    : buildEmbedArtists(entity.trackList, coverImage, owner, playlistUrl)
+
+  const moodRatings = deriveMoodRatings(genreRatings, avgPopularity, avgDurationMs)
+  const occasionRatings = deriveOccasionRatings({
+    avgPopularity,
+    avgDurationMs,
+    totalDurationMs,
+    genreCount: genreRatings.length,
+    trackCount: entity.trackList.length,
+  })
+  const overallRating = calculateOverallRating({
+    avgPopularity,
+    moodRatings,
+    occasionRatings,
+    genreRatings,
+    trackCount: entity.trackList.length,
+    avgDurationMs,
+    totalDurationMs,
+    genreCount: genreRatings.length,
+  })
 
   return {
     name: playlistName,
@@ -522,12 +567,12 @@ async function fetchPlaylistDataFromEmbed(playlistId: string): Promise<PlaylistD
     spotifyUrl: playlistUrl,
     totalTracks: entity.trackList.length,
     totalDuration: formatPlaylistDuration(totalDurationMs),
-    overallRating: 7.2,
+    overallRating,
     artists,
     topSongs,
-    genreRatings: buildGenreRatings([] as SpotifyApi.ArtistObjectFull[]),
-    moodRatings: [...FALLBACK_MOODS],
-    occasionRatings: [...FALLBACK_OCCASIONS],
+    genreRatings,
+    moodRatings,
+    occasionRatings,
   }
 }
 
@@ -566,5 +611,235 @@ export async function fetchPlaylistData(playlistId: string): Promise<PlaylistDat
       throw primaryError
     }
     throw fallbackError
+  }
+}
+
+function formatArtistHighlights(
+  artistDetails: SpotifyApi.ArtistObjectFull[],
+  fallback: { ownerName: string; coverImage: string; playlistUrl: string },
+): PlaylistData["artists"] {
+  const highlights = [...artistDetails]
+    .filter((artist): artist is SpotifyApi.ArtistObjectFull => Boolean(artist?.id))
+    .sort((a, b) => (b.followers?.total ?? 0) - (a.followers?.total ?? 0))
+    .slice(0, 4)
+    .map((artist) => ({
+      id: artist.id,
+      name: artist.name,
+      image: artist.images?.[0]?.url ?? "/placeholder.svg",
+      bio: fallbackBio(artist),
+      followers: formatFollowers(artist.followers?.total ?? 0),
+      followerCount: artist.followers?.total ?? 0,
+      spotifyUrl: artist.external_urls?.spotify ?? DEFAULT_SPOTIFY_URL,
+      genres: (artist.genres ?? []).map(titleCase),
+    }))
+
+  if (highlights.length) {
+    return highlights
+  }
+
+  const fallbackName = fallback.ownerName || "Spotify Curator"
+  return [
+    {
+      id: slugify(fallbackName) || "playlist-owner",
+      name: fallbackName,
+      image: fallback.coverImage,
+      bio: "Fresh curation from a rising tastemaker.",
+      followers: "--",
+      followerCount: 0,
+      spotifyUrl: fallback.playlistUrl,
+      genres: [],
+    },
+  ]
+}
+
+interface OccasionMetricInput {
+  avgPopularity: number
+  avgDurationMs: number
+  totalDurationMs: number
+  genreCount: number
+  trackCount: number
+}
+
+interface OverallRatingInput extends OccasionMetricInput {
+  moodRatings: MoodRating[]
+  occasionRatings: OccasionRating[]
+  genreRatings: GenreRating[]
+}
+
+function clampRating(value: number, min = 0, max = 10): number {
+  if (Number.isNaN(value)) {
+    return min
+  }
+  return Math.min(max, Math.max(min, value))
+}
+
+function average(values: number[], fallback: number): number {
+  if (!values.length) {
+    return fallback
+  }
+  const sum = values.reduce((total, value) => total + value, 0)
+  return sum / values.length
+}
+
+function deriveMoodRatings(genreRatings: GenreRating[], avgPopularity: number, avgDurationMs: number): MoodRating[] {
+  const popularityScore = clampRating(avgPopularity / 10, 4, 9.8)
+  const paceMinutes = avgDurationMs > 0 ? avgDurationMs / 60000 : 3.5
+  const smoothnessScore = clampRating(10 - Math.abs(paceMinutes - 3.5) * 2, 4, 9.5)
+
+  const usableGenres = genreRatings.length ? genreRatings : [...DEFAULT_GENRE_PROFILE]
+  const moodMap = new Map<string, MoodRating>()
+
+  usableGenres.forEach((genre, index) => {
+    const lower = genre.genre.toLowerCase()
+    const preset =
+      MOOD_PRESETS.find((entry) => entry.keywords.some((keyword) => lower.includes(keyword))) ??
+      MOOD_PRESETS[index % MOOD_PRESETS.length]
+    const rating = clampRating(genre.rating * 0.6 + popularityScore * 0.25 + smoothnessScore * 0.15)
+    const existing = moodMap.get(preset.label)
+    if (!existing || rating > existing.rating) {
+      moodMap.set(preset.label, {
+        mood: preset.label,
+        emoji: preset.emoji,
+        rating: Number(rating.toFixed(1)),
+      })
+    }
+  })
+
+  const moods = Array.from(moodMap.values())
+  const usedLabels = new Set(moods.map((item) => item.mood))
+  let presetIndex = 0
+  while (moods.length < 5) {
+    let preset = MOOD_PRESETS[presetIndex % MOOD_PRESETS.length]
+    presetIndex += 1
+    let label = preset.label
+    let attempt = 1
+    while (usedLabels.has(label) && attempt < 4) {
+      label = `${preset.label} #${attempt + 1}`
+      attempt += 1
+    }
+    if (usedLabels.has(label)) {
+      label = `Mood Pulse ${moods.length + 1}`
+    }
+
+    usedLabels.add(label)
+    const rating = clampRating(popularityScore * 0.4 + smoothnessScore * 0.4 + 6.5 - moods.length * 0.3)
+    moods.push({
+      mood: label,
+      emoji: preset.emoji,
+      rating: Number(rating.toFixed(1)),
+    })
+  }
+
+  return moods.slice(0, 5)
+}
+
+function deriveOccasionRatings(metrics: OccasionMetricInput): OccasionRating[] {
+  const energyScore = clampRating(metrics.avgPopularity / 10, 4, 9.8)
+  const durationHours = metrics.totalDurationMs > 0 ? metrics.totalDurationMs / 3600000 : 1
+  const staminaScore = clampRating(Math.min(durationHours / 2, 1) * 10, 4, 9.5)
+  const paceMinutes = metrics.avgDurationMs > 0 ? metrics.avgDurationMs / 60000 : 3.5
+  const smoothnessScore = clampRating(10 - Math.abs(paceMinutes - 3.4) * 2, 4, 9.2)
+  const calmScore = clampRating(10 - energyScore + 4, 4, 9.5)
+  const varietyScore = clampRating((metrics.genreCount / 5) * 10, 4, 9.5)
+  const depthScore = clampRating(Math.min(metrics.trackCount / 80, 1) * 10, 4, 9.3)
+
+  return OCCASION_PRESETS.map((occasion) => {
+    let rating: number
+    switch (occasion) {
+      case "Workout":
+        rating = energyScore * 0.75 + smoothnessScore * 0.15 + 1
+        break
+      case "Road Trip":
+        rating = staminaScore * 0.6 + varietyScore * 0.25 + energyScore * 0.15
+        break
+      case "Focus Session":
+        rating = calmScore * 0.65 + smoothnessScore * 0.25 + depthScore * 0.1
+        break
+      case "Dinner Party":
+        rating = varietyScore * 0.5 + calmScore * 0.3 + smoothnessScore * 0.2
+        break
+      case "Late Night Drive":
+      default:
+        rating = calmScore * 0.7 + staminaScore * 0.2 + smoothnessScore * 0.1
+        break
+    }
+
+    return {
+      occasion,
+      rating: Number(clampRating(rating, 4, 9.8).toFixed(1)),
+    }
+  })
+}
+
+function calculateOverallRating(input: OverallRatingInput): number {
+  const energyScore = clampRating(input.avgPopularity / 10, 4, 9.8)
+  const moodScore = clampRating(average(input.moodRatings.map((item) => item.rating), 7))
+  const occasionScore = clampRating(average(input.occasionRatings.map((item) => item.rating), 7))
+  const genreRichness = clampRating(
+    input.genreRatings.length
+      ? input.genreRatings.reduce((sum, genre) => sum + genre.rating, 0) / input.genreRatings.length
+      : average(DEFAULT_GENRE_PROFILE.map((genre) => genre.rating), 6.5),
+  )
+  const depthScore = clampRating(Math.min(input.trackCount / 80, 1) * 10, 4, 9.3)
+  const paceMinutes = input.avgDurationMs > 0 ? input.avgDurationMs / 60000 : 3.5
+  const pacingScore = clampRating(10 - Math.abs(paceMinutes - 3.5) * 2, 4, 9.2)
+  const cohesionScore = clampRating(10 - Math.abs(moodScore - occasionScore), 4, 9.5)
+
+  const combined =
+    energyScore * 0.35 +
+    genreRichness * 0.2 +
+    moodScore * 0.15 +
+    occasionScore * 0.1 +
+    depthScore * 0.1 +
+    pacingScore * 0.05 +
+    cohesionScore * 0.05
+
+  return Number(clampRating(combined, 5.5, 9.8).toFixed(1))
+}
+
+async function enrichEmbedPlaylist(trackIds: string[]): Promise<{
+  tracks: SpotifyApi.TrackObjectFull[]
+  artists: SpotifyApi.ArtistObjectFull[]
+}> {
+  if (!trackIds.length) {
+    return { tracks: [], artists: [] }
+  }
+
+  try {
+    const token = await getSpotifyAccessToken()
+    const limitedTrackIds = trackIds.slice(0, 80)
+    const trackChunks = chunkArray(limitedTrackIds, 50)
+    const trackResponses = await Promise.allSettled(
+      trackChunks.map((chunk) => fetchSpotify<SpotifyApi.MultipleTracksResponse>(`tracks?ids=${chunk.join(",")}`, token)),
+    )
+    const tracks = trackResponses
+      .flatMap((result) => (result.status === "fulfilled" ? result.value.tracks ?? [] : []))
+      .filter((track): track is SpotifyApi.TrackObjectFull => Boolean(track?.id))
+
+    const artistIds = Array.from(
+      new Set(
+        tracks
+          .flatMap((track) => track.artists?.map((artist) => artist.id))
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ).slice(0, 40)
+
+    if (!artistIds.length) {
+      return { tracks, artists: [] }
+    }
+
+    const artistChunks = chunkArray(artistIds, 20)
+    const artistResponses = await Promise.allSettled(
+      artistChunks.map((chunk) => fetchSpotify<SpotifyApi.MultipleArtistsResponse>(`artists?ids=${chunk.join(",")}`, token)),
+    )
+
+    const artists = artistResponses
+      .flatMap((result) => (result.status === "fulfilled" ? result.value.artists ?? [] : []))
+      .filter((artist): artist is SpotifyApi.ArtistObjectFull => Boolean(artist?.id))
+
+    return { tracks, artists }
+  } catch (error) {
+    console.warn("[spotify] Failed to enrich embed playlist with track data", error)
+    return { tracks: [], artists: [] }
   }
 }
