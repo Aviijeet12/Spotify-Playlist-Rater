@@ -300,6 +300,7 @@ async function fetchPlaylistDataViaApi(playlistId: string): Promise<PlaylistData
     genreRatings,
     moodRatings,
     occasionRatings,
+    similarPlaylists: [],
   }
 
   return playlistData
@@ -573,6 +574,7 @@ async function fetchPlaylistDataFromEmbed(playlistId: string): Promise<PlaylistD
     genreRatings,
     moodRatings,
     occasionRatings,
+    similarPlaylists: [],
   }
 }
 
@@ -841,5 +843,80 @@ async function enrichEmbedPlaylist(trackIds: string[]): Promise<{
   } catch (error) {
     console.warn("[spotify] Failed to enrich embed playlist with track data", error)
     return { tracks: [], artists: [] }
+  }
+}
+
+interface SpotifySearchPlaylistsResponse {
+  playlists?: {
+    items?: Array<{
+      id?: string
+      name?: string
+      description?: string | null
+      external_urls?: { spotify?: string }
+      images?: Array<{ url?: string }>
+      owner?: { display_name?: string }
+    }>
+  }
+}
+
+export async function searchSimilarPlaylists(
+  genres: string[],
+  artistNames: string[],
+  playlistName: string,
+): Promise<import("@/lib/types").SimilarPlaylist[]> {
+  try {
+    const token = await getSpotifyAccessToken()
+
+    // Build search queries from genres and artist names
+    const searchTerms: string[] = []
+    if (genres.length > 0) {
+      searchTerms.push(genres.slice(0, 2).join(" "))
+    }
+    if (artistNames.length > 0) {
+      searchTerms.push(artistNames[0])
+    }
+    if (searchTerms.length === 0) {
+      searchTerms.push(playlistName)
+    }
+
+    const queries = [
+      ...genres.slice(0, 2).map((g) => g.toLowerCase()),
+      ...artistNames.slice(0, 2).map((a) => `${a} mix`),
+      searchTerms.join(" "),
+    ].slice(0, 4)
+
+    const results = await Promise.allSettled(
+      queries.map((q) =>
+        fetchSpotify<SpotifySearchPlaylistsResponse>(
+          `search?q=${encodeURIComponent(q)}&type=playlist&limit=3`,
+          token,
+        ),
+      ),
+    )
+
+    const seen = new Set<string>()
+    const playlists: import("@/lib/types").SimilarPlaylist[] = []
+
+    for (const result of results) {
+      if (result.status !== "fulfilled") continue
+      const items = result.value.playlists?.items ?? []
+      for (const item of items) {
+        if (!item?.name || !item?.id) continue
+        const lowerName = item.name.toLowerCase()
+        if (seen.has(item.id) || lowerName === playlistName.toLowerCase()) continue
+        seen.add(item.id)
+        playlists.push({
+          name: item.name,
+          description: cleanText(item.description) ?? `By ${item.owner?.display_name ?? "Spotify"}`,
+          reason: "Shares similar genres and vibes with your playlist.",
+          spotifySearchUrl: item.external_urls?.spotify ?? `https://open.spotify.com/playlist/${item.id}`,
+        })
+      }
+    }
+
+    return playlists.slice(0, 5)
+  } catch (error) {
+    console.warn("[spotify] searchSimilarPlaylists failed", error)
+    return []
   }
 }

@@ -7,6 +7,7 @@ import { TopSongsSection } from "./results/top-songs-section"
 import { GenreRatings } from "./results/genre-ratings"
 import { MoodRatings } from "./results/mood-ratings"
 import { OccasionRatings } from "./results/occasion-ratings"
+import { SimilarPlaylistsSection } from "./results/similar-playlists-section"
 import type { PlaylistData } from "@/lib/types"
 import { Button } from "@/components/ui/button"
 import { ArrowLeft } from "lucide-react"
@@ -41,6 +42,11 @@ export function PlaylistResults({ data, onReset }: PlaylistResultsProps) {
         <OccasionRatings ratings={data.occasionRatings} />
         <ArtistsSection artists={data.artists} />
         <TopSongsSection songs={data.topSongs} />
+
+        {/* Similar Playlists - at the very end */}
+        {data.similarPlaylists && data.similarPlaylists.length > 0 && (
+          <SimilarPlaylistsSection playlists={data.similarPlaylists} />
+        )}
       </div>
     </div>
   )

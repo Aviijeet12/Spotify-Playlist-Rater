@@ -35,6 +35,13 @@ export interface OccasionRating {
   rating: number
 }
 
+export interface SimilarPlaylist {
+  name: string
+  description: string
+  reason: string
+  spotifySearchUrl: string
+}
+
 export interface PlaylistData {
   name: string
   description: string
@@ -49,4 +56,5 @@ export interface PlaylistData {
   genreRatings: GenreRating[]
   moodRatings: MoodRating[]
   occasionRatings: OccasionRating[]
+  similarPlaylists: SimilarPlaylist[]
 }

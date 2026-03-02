@@ -9,7 +9,7 @@ const spaceGrotesk = Space_Grotesk({ subsets: ["latin"] })
 const _geistMono = Geist_Mono({ subsets: ["latin"] })
 
 export const metadata: Metadata = {
-  title: "Spotify Playlist Rater",
+  title: "PulseScore | Spotify Playlists Rater",
   description: "Analyze and rate your Spotify playlists with AI-powered insights",
   generator: "v0.app",
 }

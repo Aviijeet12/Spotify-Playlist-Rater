@@ -1,5 +1,5 @@
 import OpenAI from "openai"
-import type { MoodRating, OccasionRating } from "@/lib/types"
+import type { MoodRating, OccasionRating, GenreRating, SimilarPlaylist } from "@/lib/types"
 
 interface PlaylistInsightsInput {
   playlistName: string
@@ -11,13 +11,15 @@ interface PlaylistInsightsInput {
 
 interface PlaylistInsightsResult {
   overallRating?: number
+  genreRatings?: GenreRating[]
   moodRatings?: MoodRating[]
   occasionRatings?: OccasionRating[]
   artistBios?: Record<string, string>
+  similarPlaylists?: SimilarPlaylist[]
 }
 
 const client = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null
-const OPENAI_TIMEOUT_MS = 8000
+const OPENAI_TIMEOUT_MS = 25000
 const INSIGHTS_CACHE_TTL_MS = 1000 * 60 * 10
 const insightsCache = new Map<string, { expiresAt: number; result: PlaylistInsightsResult }>()
 
@@ -37,16 +39,33 @@ export async function generatePlaylistInsights(input: PlaylistInsightsInput): Pr
     const response = await withTimeout(
       client.responses.create({
       model: "gpt-4.1-mini",
-      temperature: 0.6,
+      temperature: 0.7,
       input: [
         {
           role: "system",
-          content:
-            "You are Playlist Pulse, an AI music analyst. Respond with strict JSON that includes overallRating (0-10, one decimal), moodRatings (array of 5 unique moods with emoji + rating 0-10), occasionRatings (array of 5 use-cases with rating 0-10) and artistBios (object keyed by artist id with 1-2 sentence bios).",
+          content: `You are Playlist Pulse, an expert AI music analyst. Analyze the given Spotify playlist data and return a STRICT JSON response with ALL of the following fields. Every value must be unique, creative, and specifically tailored to this playlist. Do NOT use generic or static values.
+
+Required JSON schema:
+{
+  "overallRating": <number 0-10 with one decimal, your honest assessment of the playlist quality>,
+  "genreRatings": [<exactly 5 objects: { "genre": "<genre name>", "rating": <0-10 one decimal>, "color": "<hex color>" }>],
+  "moodRatings": [<exactly 5 objects: { "mood": "<creative mood name>", "emoji": "<single emoji>", "rating": <0-10 one decimal> }>],
+  "occasionRatings": [<exactly 5 objects: { "occasion": "<use-case name>", "rating": <0-10 one decimal> }>],
+  "artistBios": { "<artist_id>": "<1-2 sentence bio specific to this artist>" },
+  "similarPlaylists": [<exactly 5 objects: { "name": "<real or realistic Spotify playlist name>", "description": "<1 sentence describing the playlist>", "reason": "<why it matches the user's taste>" }>]
+}
+
+Rules:
+- genreRatings: Pick the top 5 genres most relevant to this playlist. Use vibrant hex colors like #ff6b9d, #00d4ff, #ffd93d, #c44cff, #6bff8c or similar.
+- moodRatings: Create 5 unique, evocative mood names (e.g., "Golden Hour Bliss", "Electric Midnight"). Each must have a distinct emoji.
+- occasionRatings: Rate the playlist for 5 specific real-life occasions/scenarios.
+- artistBios: Write a short, personalized bio for each artist provided.
+- similarPlaylists: Suggest 5 real or realistic Spotify playlists that share similar taste, mood, or genre. These should be playlists someone could actually search for and find on Spotify. Include well-known editorial playlists, viral playlists, or playlists by popular curators. The name should be specific enough to search for.
+- All ratings must be honest and varied - do not make everything high or everything the same.`,
         },
         {
           role: "user",
-            content: `Playlist info: ${JSON.stringify(condensedInput)}`,
+            content: `Analyze this playlist: ${JSON.stringify(condensedInput)}`,
         },
       ],
       }),
@@ -58,12 +77,15 @@ export async function generatePlaylistInsights(input: PlaylistInsightsInput): Pr
       return {}
     }
 
-    const parsed = JSON.parse(raw) as PlaylistInsightsResult
+    const jsonStr = raw.replace(/```json\s*/g, "").replace(/```\s*/g, "").trim()
+    const parsed = JSON.parse(jsonStr) as PlaylistInsightsResult
     const result = {
       overallRating: sanitizeRating(parsed.overallRating),
+      genreRatings: sanitizeGenreRatings(parsed.genreRatings),
       moodRatings: sanitizeMoodRatings(parsed.moodRatings),
       occasionRatings: sanitizeOccasionRatings(parsed.occasionRatings),
       artistBios: parsed.artistBios && typeof parsed.artistBios === "object" ? parsed.artistBios : undefined,
+      similarPlaylists: sanitizeSimilarPlaylists(parsed.similarPlaylists),
     }
     insightsCache.set(cacheKey, { result, expiresAt: Date.now() + INSIGHTS_CACHE_TTL_MS })
     return cloneInsights(result)
@@ -74,6 +96,11 @@ export async function generatePlaylistInsights(input: PlaylistInsightsInput): Pr
 }
 
 function extractResponseText(response: any): string {
+  // Responses API returns output_text as a string
+  if (typeof response.output_text === "string" && response.output_text.length > 0) {
+    return response.output_text
+  }
+
   if (Array.isArray(response.output_text) && response.output_text.length > 0) {
     return response.output_text.join("\n")
   }
@@ -119,6 +146,38 @@ function sanitizeOccasionRatings(ratings?: OccasionRating[]): OccasionRating[] |
     .map((item) => ({
       occasion: item.occasion,
       rating: Number(Math.min(10, Math.max(0, item.rating)).toFixed(1)),
+    }))
+}
+
+function sanitizeGenreRatings(ratings?: GenreRating[]): GenreRating[] | undefined {
+  const FALLBACK_COLORS = ["#ff6b9d", "#00d4ff", "#ffd93d", "#c44cff", "#6bff8c"]
+  if (!Array.isArray(ratings)) {
+    return undefined
+  }
+
+  return ratings
+    .filter((item) => typeof item?.genre === "string" && typeof item?.rating === "number")
+    .slice(0, 5)
+    .map((item, index) => ({
+      genre: item.genre,
+      rating: Number(Math.min(10, Math.max(0, item.rating)).toFixed(1)),
+      color: typeof item.color === "string" && item.color.startsWith("#") ? item.color : FALLBACK_COLORS[index % FALLBACK_COLORS.length],
+    }))
+}
+
+function sanitizeSimilarPlaylists(playlists?: SimilarPlaylist[]): SimilarPlaylist[] | undefined {
+  if (!Array.isArray(playlists)) {
+    return undefined
+  }
+
+  return playlists
+    .filter((item) => typeof item?.name === "string" && typeof item?.description === "string")
+    .slice(0, 5)
+    .map((item) => ({
+      name: item.name,
+      description: item.description,
+      reason: typeof item.reason === "string" ? item.reason : "Similar vibe and genre.",
+      spotifySearchUrl: `https://open.spotify.com/search/${encodeURIComponent(item.name)}`,
     }))
 }
 
